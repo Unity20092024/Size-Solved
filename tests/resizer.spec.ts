@@ -1,0 +1,441 @@
+import { expect, test, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+import sharp from "sharp";
+import { mkdir, stat } from "node:fs/promises";
+import { join } from "node:path";
+const screenshotDir = process.env.SIZE_SCREENSHOTS;
+const imageInput = (page: Page) => page.locator('input[type="file"]');
+const widthField = (page: Page) => page.getByLabel("Width", { exact: true });
+const heightField = (page: Page) => page.getByLabel("Height", { exact: true });
+function input(name: string, mimeType: string, buffer: Buffer) {
+  return { name, mimeType, buffer };
+}
+async function fixture(
+  options: {
+    format?: "png" | "jpeg" | "webp";
+    width?: number;
+    height?: number;
+    orientation?: number;
+  } = {},
+) {
+  const { format = "png", width = 240, height = 120, orientation } = options;
+  const data = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const offset = (y * width + x) * 4;
+      data[offset] = Math.round((x / width) * 200) + 20;
+      data[offset + 1] = Math.round((y / height) * 130) + 25;
+      data[offset + 2] = 150;
+      data[offset + 3] = x < width / 6 ? 0 : 255;
+    }
+  const image = sharp(data, { raw: { width, height, channels: 4 } });
+  if (orientation) image.withMetadata({ orientation });
+  return input(
+    "fixture." + format,
+    "image/" + format,
+    await image.toFormat(format).toBuffer(),
+  );
+}
+async function upload(page: Page, options?: Parameters<typeof fixture>[0]) {
+  await imageInput(page).setInputFiles(await fixture(options));
+  await expect(
+    page.getByRole("button", { name: "Replace image" }),
+  ).toBeVisible();
+}
+async function setSize(page: Page, width: number, height: number) {
+  await widthField(page).fill(String(width));
+  await heightField(page).fill(String(height));
+}
+async function download(
+  page: Page,
+  expected: { width: number; height: number; format: string },
+  metTarget = true,
+) {
+  await page.getByRole("button", { name: "Resize Image", exact: true }).click();
+  await expect(
+    page.getByRole("heading", {
+      name: metTarget
+        ? "Your image is ready"
+        : "File size target could not be met",
+    }),
+  ).toBeVisible();
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("link", { name: "Download Image" }).click(),
+  ]);
+  const path = await file.path();
+  const metadata = await sharp(path).metadata();
+  expect(metadata).toMatchObject(expected);
+  expect(file.suggestedFilename()).toBe(
+    "fixture-" +
+      expected.width +
+      "x" +
+      expected.height +
+      "." +
+      (expected.format === "jpeg" ? "jpg" : expected.format),
+  );
+  return path;
+}
+test("uploads, verifies and downloads exact-size transparent PNG with no image traffic", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (String(url).endsWith("/worker/image-processing.js")) {
+          this.addEventListener("message", (event) => {
+            document.documentElement.dataset.workerResult = event.data.result
+              ? "verified"
+              : "fallback";
+          });
+        }
+      }
+    };
+  });
+  const remote: string[] = [];
+  page.on("request", (req) => {
+    if (
+      (!req.url().startsWith("http://127.0.0.1:4173/") &&
+        !req.url().startsWith("blob:")) ||
+      !["GET", "HEAD"].includes(req.method())
+    )
+      remote.push(req.url());
+  });
+  await page.goto("/");
+  await upload(page);
+  await expect(page.getByText(/240 × 120 px · PNG/)).toBeVisible();
+  await setSize(page, 100, 100);
+  const path = await download(page, { width: 100, height: 100, format: "png" });
+  const bytes = await sharp(path).ensureAlpha().raw().toBuffer();
+  expect(bytes[3]).toBe(0);
+  expect(bytes[(50 * 100 + 50) * 4 + 3]).toBe(255);
+  expect(remote).toEqual([]);
+  if (
+    await page.evaluate(
+      () =>
+        typeof OffscreenCanvas !== "undefined" &&
+        typeof createImageBitmap !== "undefined",
+    )
+  ) {
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-worker-result",
+      "verified",
+    );
+  }
+});
+test("honors JPEG EXIF orientation and proportional Fit", async ({ page }) => {
+  await page.goto("/");
+  await upload(page, { format: "jpeg", orientation: 6 });
+  await expect(page.getByText(/120 × 240 px · JPG/)).toBeVisible();
+  await setSize(page, 512, 512);
+  await page.getByRole("radio", { name: /Fit Stay/ }).check();
+  await expect(page.getByText(/Expected output/)).toContainText("256 × 512");
+  await download(page, { width: 256, height: 512, format: "jpeg" });
+});
+test("preselects a banner, crops with a focal position and recovers from invalid dimensions", async ({
+  page,
+}) => {
+  await page.goto("/resize-image-to-1024x500/");
+  await upload(page, { format: "webp", height: 240 });
+  await expect(widthField(page)).toHaveValue("1024");
+  await expect(heightField(page)).toHaveValue("500");
+  await page.getByLabel("Output format").selectOption("image/jpeg");
+  await page.getByRole("radio", { name: /Crop Fill/ }).check();
+  await expect(
+    page.getByRole("img", { name: "Live crop preview" }),
+  ).toBeVisible();
+  await page.getByLabel("Vertical position").fill("90");
+  await widthField(page).fill("1.2");
+  await page.getByRole("button", { name: "Resize Image", exact: true }).click();
+  await expect(page.locator("#resizer").getByRole("alert")).toContainText(
+    "whole pixel dimensions",
+  );
+  await widthField(page).fill("1024");
+  await download(page, { width: 1024, height: 500, format: "jpeg" });
+});
+test("retains dimensions for impossible PNG size and verifies a reachable JPEG target", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await upload(page, { width: 24, height: 1 });
+  await setSize(page, 600, 600);
+  await page.getByRole("radio", { name: /Stretch Fill/ }).check();
+  await page.getByText("Advanced settings", { exact: true }).click();
+  await page.getByLabel(/Maximum file size/).fill("0.001");
+  await download(page, { width: 600, height: 600, format: "png" }, false);
+  await page.getByLabel("Output format").selectOption("image/jpeg");
+  await page.getByLabel(/Maximum file size/).fill("11");
+  const path = await download(page, {
+    width: 600,
+    height: 600,
+    format: "jpeg",
+  });
+  expect((await stat(path)).size).toBeLessThanOrEqual(11_000);
+});
+test("uses HTML canvas fallback and can reset or repeat processing", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "Worker", { value: undefined });
+  });
+  await page.goto("/");
+  await upload(page, { width: 80, height: 120 });
+  await page.getByRole("button", { name: "Lock ratio" }).click();
+  await widthField(page).fill("300");
+  await expect(heightField(page)).toHaveValue("450");
+  await page.getByLabel("Popular size preset").selectOption("1080x1350");
+  await download(page, { width: 1080, height: 1350, format: "png" });
+  await page.getByLabel("Popular size preset").selectOption("1080x1920");
+  await download(page, { width: 1080, height: 1920, format: "png" });
+  await page.getByRole("button", { name: "Start over" }).click();
+  await expect(
+    page.getByRole("button", { name: "Select Image" }),
+  ).toBeFocused();
+});
+test("rejects corrupt and oversized files and supports WebP encoding or a clear browser limitation", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await imageInput(page).setInputFiles(
+    input("corrupt.png", "image/png", Buffer.from("broken-image")),
+  );
+  await expect(page.locator("#resizer").getByRole("alert")).toContainText(
+    "Choose a valid JPG",
+  );
+  await imageInput(page).setInputFiles(
+    input("oversized.jpg", "image/jpeg", Buffer.alloc(26 * 1024 * 1024)),
+  );
+  await expect(page.locator("#resizer").getByRole("alert")).toContainText(
+    "25 MiB",
+  );
+  await upload(page);
+  await setSize(page, 1920, 1080);
+  await page.getByLabel("Output format").selectOption("image/webp");
+  const supported = await page.evaluate(() =>
+    document
+      .createElement("canvas")
+      .toDataURL("image/webp")
+      .startsWith("data:image/webp"),
+  );
+  if (supported)
+    await download(page, { width: 1920, height: 1080, format: "webp" });
+  else {
+    await page
+      .getByRole("button", { name: "Resize Image", exact: true })
+      .click();
+    await expect(page.locator("#resizer").getByRole("alert")).toContainText(
+      "could not encode",
+    );
+    await page.getByLabel("Output format").selectOption("image/png");
+    await download(page, { width: 1920, height: 1080, format: "png" });
+  }
+});
+test("opens a dropped image and cancels a pending job", async ({ page }) => {
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      postMessage() {
+        /* Hold the job pending for cancellation. */
+      }
+    };
+  });
+  await page.goto("/");
+  const file = await fixture();
+  const data = await page.evaluateHandle(
+    ({ bytes, name, type }) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([new Uint8Array(bytes)], name, { type }));
+      return transfer;
+    },
+    { bytes: [...file.buffer], name: file.name, type: file.mimeType },
+  );
+  await page
+    .locator(".upload-zone")
+    .dispatchEvent("drop", { dataTransfer: data });
+  await expect(widthField(page)).toHaveValue("240");
+  await page.getByRole("button", { name: "Resize Image", exact: true }).click();
+  await page.getByRole("button", { name: "Cancel resize" }).click();
+  await expect(page.getByRole("status")).toContainText("Resize cancelled");
+  await expect(widthField(page)).toHaveValue("240");
+});
+test("static routes, SEO controls and self-hosted typography work", async ({
+  page,
+  request,
+}) => {
+  await expect((await request.get("/privacy/")).ok()).toBe(true);
+  expect(await (await request.get("/robots.txt")).text()).toMatch(
+    process.env.NEXT_PUBLIC_INDEXABLE === "true" ? /Allow: \// : /Disallow: \//,
+  );
+  await expect((await request.get("/sitemap.xml")).ok()).toBe(true);
+  expect((await request.get("/does-not-exist/")).status()).toBe(404);
+  await page.goto("/");
+  await page.evaluate(() => document.fonts.ready);
+  expect(
+    await page.evaluate(() =>
+      [...document.fonts]
+        .filter((font) => font.status === "loaded")
+        .map((font) => font.family),
+    ),
+  ).toEqual(
+    expect.arrayContaining(["League Spartan Variable", "DM Sans Variable"]),
+  );
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+    "href",
+    /^https:\/\/[^/]+\/$/,
+  );
+  const adPreview = process.env.NEXT_PUBLIC_AD_PREVIEW_ENABLED === "true";
+  expect(await page.getByLabel("Advertisement placement preview").count()).toBe(
+    adPreview ? 3 : 0,
+  );
+  await expect(
+    page.locator(
+      'script[src*="googlesyndication"],script[src*="googletagmanager"]',
+    ),
+  ).toHaveCount(0);
+});
+test("checks keyboard navigation, accessibility and responsive overflow", async ({
+  page,
+  browserName,
+}) => {
+  await page.goto("/");
+  for (const width of [360, 390, 430, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("link", { name: "Skip to content" }),
+  ).toBeFocused();
+  await page.locator(".mobile-nav summary").click();
+  await expect(
+    page.getByRole("navigation", { name: "Mobile navigation" }),
+  ).toBeVisible();
+  await page.locator(".mobile-nav summary").click();
+  if (browserName === "chromium") {
+    const scan = () =>
+      new AxeBuilder({ page })
+        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+        .analyze();
+    expect((await scan()).violations).toEqual([]);
+    await upload(page);
+    await expect(
+      page.getByRole("button", { name: "Resize Image", exact: true }),
+    ).toBeVisible();
+    expect((await scan()).violations).toEqual([]);
+  }
+});
+test("captures screenshots and local performance metrics", async ({
+  page,
+  browserName,
+}) => {
+  test.skip(
+    !screenshotDir || browserName !== "chromium",
+    "Optional Chromium screenshots",
+  );
+  await mkdir(screenshotDir!, { recursive: true });
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.addInitScript(() => {
+    const metrics = { lcp: 0, cls: 0 };
+    Object.assign(window, { sizesolvedMetrics: metrics });
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) metrics.lcp = entry.startTime;
+    }).observe({ type: "largest-contentful-paint", buffered: true });
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        const shift = entry as PerformanceEntry & {
+          hadRecentInput: boolean;
+          value: number;
+        };
+        if (!shift.hadRecentInput) metrics.cls += shift.value;
+      }
+    }).observe({ type: "layout-shift", buffered: true });
+  });
+  const capture = (name: string, fullPage = false) =>
+    page.screenshot({ path: join(screenshotDir!, name + ".png"), fullPage });
+  if (process.env.NEXT_PUBLIC_AD_PREVIEW_ENABLED === "true") {
+    await page.goto("/");
+    await expect(
+      page.getByLabel("Advertisement placement preview").first(),
+    ).toBeVisible();
+    await capture("advertisement-placements", true);
+    await upload(page);
+    await setSize(page, 100, 100);
+    await download(page, { width: 100, height: 100, format: "png" });
+    await expect(page.locator(".ad-result")).toBeVisible();
+    await page.locator(".ad-result").scrollIntoViewIfNeeded();
+    await capture("advertisement-below-result");
+    return;
+  }
+  await page.goto("/");
+  await page.evaluate(() => document.fonts.ready);
+  await capture("desktop-homepage", true);
+  console.log(
+    "Local navigation metrics",
+    await page.evaluate(() => {
+      const nav = performance.getEntriesByType(
+        "navigation",
+      )[0] as PerformanceNavigationTiming;
+      return {
+        ...(window as unknown as { sizesolvedMetrics: object })
+          .sizesolvedMetrics,
+        domContentLoaded: nav.domContentLoadedEventEnd,
+        transferBytes:
+          nav.transferSize +
+          performance
+            .getEntriesByType("resource")
+            .reduce(
+              (sum, e) => sum + (e as PerformanceResourceTiming).transferSize,
+              0,
+            ),
+      };
+    }),
+  );
+  await upload(page, { format: "jpeg" });
+  await setSize(page, 512, 512);
+  await page.getByRole("radio", { name: /Crop Fill/ }).check();
+  await page.getByText("Advanced settings", { exact: true }).click();
+  await capture("desktop-editor", true);
+  await page.evaluate(() => {
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message: unknown) {
+      setTimeout(() => send.call(this, message), 1_500);
+    };
+  });
+  const completed = download(page, { width: 512, height: 512, format: "jpeg" });
+  await expect(page.getByRole("status")).toContainText("Resizing your image");
+  await page.getByRole("status").scrollIntoViewIfNeeded();
+  await capture("desktop-processing");
+  await completed;
+  await page
+    .getByRole("heading", { name: "Your image is ready" })
+    .scrollIntoViewIfNeeded();
+  await capture("desktop-result");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await capture("mobile-homepage", true);
+  await page.locator(".mobile-nav summary").click();
+  await capture("mobile-navigation");
+  await page.locator(".mobile-nav summary").click();
+  await imageInput(page).setInputFiles(
+    input("bad.png", "image/png", Buffer.from("not an image")),
+  );
+  await expect(page.locator("#resizer").getByRole("alert")).toBeVisible();
+  await capture("mobile-error");
+  await upload(page);
+  await capture("mobile-editor", true);
+  await setSize(page, 100, 100);
+  await download(page, { width: 100, height: 100, format: "png" });
+  await page
+    .getByRole("heading", { name: "Your image is ready" })
+    .scrollIntoViewIfNeeded();
+  await page
+    .locator(".result")
+    .screenshot({ path: join(screenshotDir!, "mobile-result.png") });
+  await page.goto("/resize-image-to-1080x1350/");
+  await capture("mobile-size-page", true);
+});
