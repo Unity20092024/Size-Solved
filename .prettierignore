@@ -1,0 +1,6 @@
+out
+.next
+test-results
+playwright-report
+public/worker
+package-lock.json
