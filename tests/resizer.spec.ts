@@ -3,6 +3,7 @@ import AxeBuilder from "@axe-core/playwright";
 import sharp from "sharp";
 import { mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { sizePages } from "../lib/content";
 const screenshotDir = process.env.SIZE_SCREENSHOTS;
 const imageInput = (page: Page) => page.locator('input[type="file"]');
 const widthField = (page: Page) => page.getByLabel("Width", { exact: true });
@@ -300,8 +301,17 @@ test("checks keyboard navigation, accessibility and responsive overflow", async 
   browserName,
 }) => {
   await page.goto("/");
-  for (const width of [360, 390, 430, 768, 1024, 1440]) {
-    await page.setViewportSize({ width, height: 900 });
+  for (const [width, height] of [
+    [320, 640],
+    [360, 800],
+    [390, 844],
+    [412, 915],
+    [768, 1024],
+    [1024, 768],
+    [1440, 900],
+    [844, 390],
+  ]) {
+    await page.setViewportSize({ width, height });
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
@@ -329,6 +339,74 @@ test("checks keyboard navigation, accessibility and responsive overflow", async 
     expect((await scan()).violations).toEqual([]);
   }
 });
+test("verifies all preset routes, unique metadata and initial editor dimensions", async ({
+  page,
+}) => {
+  const titles = new Set<string>();
+  const descriptions = new Set<string>();
+  for (const preset of sizePages) {
+    await page.goto("/" + preset.slug + "/");
+    await expect(page.locator("h1")).toContainText(
+      preset.width + " × " + preset.height,
+    );
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+      "href",
+      "https://sizesolved.com/" + preset.slug + "/",
+    );
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+      "content",
+      "noindex, nofollow",
+    );
+    titles.add(await page.title());
+    descriptions.add(
+      (await page
+        .locator('meta[name="description"]')
+        .getAttribute("content")) ?? "",
+    );
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute(
+      "content",
+      /\/brand\/social\.png$/,
+    );
+    await expect(page.locator("a.preset-card").first()).toBeVisible();
+    await upload(page);
+    await expect(widthField(page)).toHaveValue(String(preset.width));
+    await expect(heightField(page)).toHaveValue(String(preset.height));
+  }
+  expect(titles.size).toBe(14);
+  expect(descriptions.size).toBe(14);
+});
+test("resizes a phone-sized image after rapid edits and downloads it twice", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  await upload(page, { format: "jpeg", width: 3024, height: 4032 });
+  await expect(page.getByText(/3?024 × 4032 px · JPG/)).toBeVisible();
+  for (const width of [108, 1081, 1080]) await setSize(page, width, 1350);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(320);
+  await page.getByText("Advanced settings", { exact: true }).click();
+  await page.getByLabel(/Maximum file size/).fill("100");
+  const path = await download(page, {
+    width: 1080,
+    height: 1350,
+    format: "jpeg",
+  });
+  expect((await stat(path)).size).toBeLessThanOrEqual(100_000);
+  const [again] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("link", { name: "Download Image" }).click(),
+  ]);
+  expect(await sharp(await again.path()).metadata()).toMatchObject({
+    width: 1080,
+    height: 1350,
+    format: "jpeg",
+  });
+  await expect(page.locator(".ad-slot,.adsbygoogle")).toHaveCount(0);
+});
+
 test("captures screenshots and local performance metrics", async ({
   page,
   browserName,

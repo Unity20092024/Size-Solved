@@ -699,6 +699,7 @@ export function Resizer({ initial }: { initial?: Size }) {
                     <input
                       className="control"
                       id="maximum"
+                      aria-describedby="size-units"
                       type="number"
                       inputMode="decimal"
                       step="any"
@@ -725,6 +726,9 @@ export function Resizer({ initial }: { initial?: Size }) {
                       <option>MB</option>
                     </select>
                   </div>
+                  <p id="size-units" className="hint">
+                    1 KB = 1,000 bytes. 1 MB = 1,000,000 bytes.
+                  </p>
                   <p className="hint">
                     {format === "image/png"
                       ? "PNG is lossless. If it exceeds the target, try JPG or WebP."
