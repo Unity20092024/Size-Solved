@@ -1,4 +1,5 @@
 "use client";
+import { requestImageDownload } from "../lib/download-image";
 import {
   useEffect,
   useRef,
@@ -150,6 +151,8 @@ export function Resizer({ initial }: { initial?: Size }) {
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [downloadMessage, setDownloadMessage] = useState("");
+  const downloadCounts = useRef(new Map<string, number>());
   const picker = useRef<HTMLInputElement>(null);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const active = useRef<AbortController | null>(null);
@@ -175,7 +178,37 @@ export function Resizer({ initial }: { initial?: Size }) {
     if (result) resultHeading.current?.focus();
   }, [result]);
 
+  function downloadImage(result: Result) {
+    const count = (downloadCounts.current.get(result.name) ?? 0) + 1;
+    const extension = result.name.lastIndexOf(".");
+    const name =
+      count === 1
+        ? result.name
+        : result.name.slice(0, extension) +
+          "-" +
+          count +
+          result.name.slice(extension);
+    try {
+      if (
+        result.blob.size !== result.actual.bytes ||
+        result.blob.type !== result.actual.format
+      )
+        throw new Error("Invalid result");
+      requestImageDownload(result.blob, name);
+      downloadCounts.current.set(result.name, count);
+      setDownloadMessage(
+        `Download requested for ${name}. Check your browser’s Downloads. If no file appears, open the image to save it.`,
+      );
+      track("image_download_requested");
+    } catch {
+      setDownloadMessage(
+        "The download could not be started. Open the image to save it.",
+      );
+    }
+  }
+
   function clearResult() {
+    setDownloadMessage("");
     if (urls.current.result) URL.revokeObjectURL(urls.current.result);
     delete urls.current.result;
     setResult(undefined);
@@ -829,13 +862,20 @@ export function Resizer({ initial }: { initial?: Size }) {
             />
           </div>
           <div className="result-actions">
-            <a
+            <button
+              type="button"
               className="button lavender"
-              href={result.url}
-              download={result.name}
-              onClick={() => track("image_download_requested")}
+              onClick={() => downloadImage(result)}
             >
               <ArrowDownToLine size={19} /> Download Image
+            </button>
+            <a
+              className="text-button"
+              href={result.url}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open image to save
             </a>
             {result.actual.bytes < image.file.size && (
               <span>
@@ -844,6 +884,13 @@ export function Resizer({ initial }: { initial?: Size }) {
               </span>
             )}
           </div>
+          <p
+            className="hint wrap-anywhere"
+            role="status"
+            aria-label="Download status"
+          >
+            {downloadMessage}
+          </p>
         </section>
       )}
       {result && <AdSlot slot="result" />}

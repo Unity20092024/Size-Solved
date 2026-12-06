@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import sharp from "sharp";
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { sizePages } from "../lib/content";
 const screenshotDir = process.env.SIZE_SCREENSHOTS;
@@ -62,7 +62,7 @@ async function download(
   ).toBeVisible();
   const [file] = await Promise.all([
     page.waitForEvent("download"),
-    page.getByRole("link", { name: "Download Image" }).click(),
+    page.getByRole("button", { name: "Download Image" }).click(),
   ]);
   const path = await file.path();
   const metadata = await sharp(path).metadata();
@@ -397,7 +397,7 @@ test("resizes a phone-sized image after rapid edits and downloads it twice", asy
   expect((await stat(path)).size).toBeLessThanOrEqual(100_000);
   const [again] = await Promise.all([
     page.waitForEvent("download"),
-    page.getByRole("link", { name: "Download Image" }).click(),
+    page.getByRole("button", { name: "Download Image" }).click(),
   ]);
   expect(await sharp(await again.path()).metadata()).toMatchObject({
     width: 1080,
@@ -405,6 +405,53 @@ test("resizes a phone-sized image after rapid edits and downloads it twice", asy
     format: "jpeg",
   });
   await expect(page.locator(".ad-slot,.adsbygoogle")).toHaveCount(0);
+});
+
+test("downloads five copies and ten results across editor resets", async ({
+  page,
+}) => {
+  test.setTimeout(100_000);
+  await page.goto("/");
+  await upload(page);
+  await setSize(page, 800, 800);
+  const first = await download(page, {
+    width: 800,
+    height: 800,
+    format: "png",
+  });
+  const original = await readFile(first);
+  for (let copy = 2; copy <= 5; copy++) {
+    const [file] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: "Download Image" }).click(),
+    ]);
+    expect(file.suggestedFilename()).toBe("fixture-800x800-" + copy + ".png");
+    expect(await readFile(await file.path())).toEqual(original);
+  }
+  await expect(
+    page.getByRole("status", { name: "Download status" }),
+  ).toContainText("Download requested");
+  const fallback = page.getByRole("link", { name: "Open image to save" });
+  expect(await fallback.getAttribute("href")).toMatch(/^blob:/);
+  await expect(fallback).toHaveAttribute("target", "_blank");
+  for (let index = 0; index < 9; index++) {
+    if (index === 3) await upload(page);
+    if (index === 5) {
+      await page.getByRole("button", { name: "Start over" }).click();
+      await upload(page);
+    }
+    if (index === 7) {
+      await page.reload();
+      await upload(page);
+    }
+    const width = index === 8 ? 1920 : 300 + index;
+    const height = index === 8 ? 1080 : 250;
+    await setSize(page, width, height);
+    const path = await download(page, { width, height, format: "png" });
+    const bytes = await readFile(path);
+    expect(bytes.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect(bytes.length).toBeGreaterThan(8);
+  }
 });
 
 test("captures screenshots and local performance metrics", async ({
