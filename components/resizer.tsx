@@ -12,6 +12,7 @@ import {
 import {
   ArrowDownToLine,
   Check,
+  ChevronDown,
   CircleAlert,
   Crop,
   Expand,
@@ -970,15 +971,39 @@ export function Resizer({ initial }: { initial?: Size }) {
                 id="result-save-instructions"
                 className="result-save-instructions"
               >
-                On a phone or tablet, open the image and press and hold it.
-                Choose Save to Photos if available. Check Files → Downloads or
-                your configured download location for downloaded files. If the
-                image does not open, press and hold the resized preview above.
-                <span className="result-save-desktop">
-                  {" "}
-                  On desktop, right-click the image and choose Save image as.
-                </span>
+                Open your image, press and hold, then choose Save or Download.
               </p>
+              <details className="result-save-help">
+                <summary>
+                  Need more help saving?{" "}
+                  <ChevronDown size={17} aria-hidden="true" />
+                </summary>
+                <dl>
+                  <dt>Android</dt>
+                  <dd>
+                    In Chrome, check Downloads or the Downloads folder in Files.
+                    In the opened image, press and hold and choose Download
+                    image if offered.
+                  </dd>
+                  <dt>iPhone and iPad</dt>
+                  <dd>
+                    Check Files → Downloads or your configured Safari download
+                    location. In the opened image, press and hold and choose
+                    Save to Photos or a save option if offered.
+                  </dd>
+                  <dt>Desktop</dt>
+                  <dd>
+                    Check your browser’s Downloads list or configured download
+                    folder. Right-click the opened image and choose Save image
+                    as.
+                  </dd>
+                </dl>
+                <p>
+                  If the image doesn’t open, press and hold the resized preview
+                  above, or right-click it on desktop, to use your browser’s
+                  save menu.
+                </p>
+              </details>
             </div>
             {result.shareFile && (
               <button

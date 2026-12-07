@@ -919,13 +919,43 @@ input[type="color"] {
 .result-save-instructions {
   font-size: 0.9rem;
 }
-.result-save-desktop {
+.result-save-help summary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  list-style: none;
+  cursor: pointer;
+  color: var(--action);
+  font-weight: 650;
+}
+.result-save-help summary::-webkit-details-marker {
   display: none;
 }
-@media (hover: hover) and (pointer: fine) {
-  .result-save-desktop {
-    display: inline;
-  }
+.result-save-help[open] summary svg {
+  transform: rotate(180deg);
+}
+.result-save-help dl,
+.result-save-help > p {
+  background: var(--mist);
+  border-radius: 10px;
+  padding: 10px 12px;
+  text-align: start;
+  font-size: 0.88rem;
+}
+.result-save-help dl {
+  margin: 0 0 6px;
+}
+.result-save-help dt {
+  font-weight: 700;
+}
+.result-save-help dd {
+  margin: 0 0 8px;
+  color: var(--muted);
+}
+.result-save-help dd:last-child {
+  margin-bottom: 0;
 }
 .result-share {
   color: var(--action);

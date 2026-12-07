@@ -479,7 +479,7 @@ test("downloads five copies and ten results across editor resets", async ({
 test("owner matrix saves the current verified blob for every resize", async ({
   page,
 }) => {
-  test.setTimeout(100_000);
+  test.setTimeout(150_000);
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "canShare", { value: () => true });
     Object.defineProperty(navigator, "share", {
@@ -505,18 +505,30 @@ test("owner matrix saves the current verified blob for every resize", async ({
   );
   const cases = [
     [100, 100, "pad", "jpeg", 100, 100],
+    [800, 800, "pad", "png", 800, 800],
+    [1080, 1350, "crop", "jpeg", 1080, 1350],
+    [1920, 1080, "pad", "webp", 1920, 1080],
+    [713, 419, "pad", "jpeg", 713, 419],
     [512, 512, "pad", "png", 512, 512],
     [800, 800, "crop", "jpeg", 800, 800],
     [1080, 1350, "pad", "webp", 1080, 1350],
     [600, 600, "stretch", "png", 600, 600],
     [1080, 1920, "crop", "jpeg", 1080, 1920],
     [1920, 1080, "pad", "jpeg", 1920, 1080],
-    [512, 512, "fit", "png", 512, 288],
+    [512, 512, "fit", "png", 512, 341],
   ] as const;
   const action = page.getByRole("link", { name: "Download Image" });
   const fallback = page.getByRole("link", { name: "Open & Save Image" });
   const names = new Set();
   for (const [width, height, method, format, outWidth, outHeight] of cases) {
+    if (width === 713) {
+      await upload(page, { format: "jpeg", width: 960, height: 640 });
+      await expect(page.getByText(/960 × 640 px · JPG/)).toBeVisible();
+      await page.getByText("Advanced settings", { exact: true }).click();
+      await page.getByLabel(/Maximum file size/).fill("100");
+    } else if (width === 512 && height === 512 && method === "pad") {
+      await page.getByLabel(/Maximum file size/).fill("");
+    }
     await setSize(page, width, height);
     await page.locator(`input[name="method"][value="${method}"]`).check();
     await page.getByLabel("Output format").selectOption("image/" + format);
@@ -540,6 +552,7 @@ test("owner matrix saves the current verified blob for every resize", async ({
       format,
     });
     const bytes = await readFile(path);
+    if (width === 713) expect(bytes.length).toBeLessThanOrEqual(100_000);
     const decoded = await sharp(bytes)
       .raw()
       .toBuffer({ resolveWithObject: true });
@@ -625,7 +638,25 @@ test("result actions fit mobile widths and support keyboard use", async ({
     for (const control of [primary, save, reset])
       expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
   }
-  await expect(save).toHaveAccessibleDescription(/press and hold/);
+  await expect(save).toHaveAccessibleDescription(
+    "Open your image, press and hold, then choose Save or Download.",
+  );
+  await page.setViewportSize({ width: 320, height: 740 });
+  const help = actions.getByText("Need more help saving?", { exact: true });
+  await expect(
+    actions.getByText("iPhone and iPad", { exact: true }),
+  ).toBeHidden();
+  await help.focus();
+  await page.keyboard.press("Enter");
+  for (const title of ["Android", "iPhone and iPad", "Desktop"])
+    await expect(actions.getByText(title, { exact: true })).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(320);
+  await page.keyboard.press("Space");
+  await expect(
+    actions.getByText("iPhone and iPad", { exact: true }),
+  ).toBeHidden();
   await expect(actions.locator("svg.result-save-arrow")).toHaveAttribute(
     "aria-hidden",
     "true",

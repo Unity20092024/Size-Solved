@@ -182,3 +182,38 @@ Open the private link in Safari on an iPhone. Select a camera photo from Photos,
 For representative actual output bytes, Chromium saved the 100 × 100 JPG at 1,879 bytes, 800 × 800 cropped JPG at 25,435 bytes, and 1080 × 1350 padded WebP at 14,414 bytes. The Fit case decoded to 512 × 288 inside the 512 × 512 bounds. The regression log records the filenames and exact applicable byte counts from all three engines. Lint, types, 15 unit tests and the static export passed.
 
 GitHub reports that PR #1 was merged at head `98d9ebb` in merge commit `f904796` before this round. The later Android and Apple commits remain local for owner review.
+
+## Staging handoff for real-device download validation
+
+### Observed failure and isolation plan
+
+The owner tested Android Chrome in the ChatGPT preview and in a regular Chrome tab using the same authenticated preview hostname. In both contexts the first save worked, later taps were silent, and refresh generally restored one save. Downloads recognized as 100 × 100 and 800 × 800 confirm that resizing works for those files. The current Blob also opens through Open & Save Image. The regular tab removed the embedding variable but kept the preview origin. Neither observation establishes that Android Chrome permissions or the preview gateway caused the failure.
+
+The native download anchor is mounted for the current result and uses its verified Blob URL and dimensions-based, randomly suffixed filename. The click preserves native user activation, does not await work or mutate the anchor, and only reports a request. The active job guard and synchronous stale-result invalidation prevent prior results from being offered after edits or replacement. On reset or replacement, an unused URL is revoked, while a requested URL retains the existing 60-second grace period. A subsequent resize creates a new URL and filename. A browser still owns duplicate filename handling and download permissions. Prior Chromium controls showed that sandbox permission can suppress Blob downloads and that the headless permission comparison could not reproduce the owner's one-success pattern. The staging test will compare the authenticated preview with a normal top-level HTTPS origin, holding the build, device and resize sequence constant.
+
+The staging candidate changes the help text only. The native details disclosure is collapsed by default and gives Android, iPhone/iPad, desktop and inline-preview save guidance. Open & Save Image, Share Image and Resize Another Image remain available under the existing conditions.
+
+### Temporary Cloudflare Pages project after owner approval
+
+1. Sign in to the owner's Cloudflare account and confirm that the temporary Pages project will use the free plan. In **Workers & Pages → Create application → Pages → Connect to Git**, grant the Cloudflare GitHub integration access to `Unity20092024/Size-Solved` if needed. Select that repository. Use a new, dedicated project, for example `sizesolved-device-staging` if available.
+2. In that temporary project select `staging/real-device-download-validation` as the production branch. This is a deployment setting for the temporary project. Use preset **None**, build command `npm run build`, build output directory `out`, and leave root at the repository root. Set `NODE_VERSION=24.22.3`. Keep automatic preview branches off if the integration offers that setting. Saving and deploying the project creates a public `pages.dev` address and needs the owner's approval. [Cloudflare build configuration](https://developers.cloudflare.com/pages/configuration/build-configuration/) · [Build image and Node override](https://developers.cloudflare.com/pages/configuration/build-image/) · [Branch controls](https://developers.cloudflare.com/pages/configuration/branch-build-controls/)
+3. Set these build-time variables for the temporary project's production scope before deploying. Use the assigned or confirmed Pages URL for the site origin. If the actual hostname differs from the planned project slug, update the URL and rebuild before device testing.
+
+   | Variable                                                           | Value                                                |
+   | ------------------------------------------------------------------ | ---------------------------------------------------- |
+   | `NEXT_PUBLIC_SITE_URL`                                             | Actual `https://<assigned-project>.pages.dev` origin |
+   | `NEXT_PUBLIC_INDEXABLE`                                            | `false`                                              |
+   | `NEXT_PUBLIC_ADSENSE_ENABLED`                                      | `false`                                              |
+   | `NEXT_PUBLIC_AD_PREVIEW_ENABLED`                                   | `false`                                              |
+   | `NEXT_PUBLIC_ANALYTICS_ENABLED`                                    | `false`                                              |
+   | `NEXT_PUBLIC_DOWNLOAD_DIAGNOSTICS`                                 | `false` on the public staging build                  |
+   | Contact, publisher, analytics, verification and affiliate settings | Leave unset                                          |
+
+4. Verify the build log shows Node 24.22.3 and a static export, then verify the deployed commit, HTTPS, worker JavaScript MIME type, homepage, representative preset, and a download. Confirm HTML `noindex, nofollow`, a disallow-all robots file, an empty staging sitemap, and no ad slots or optional-service scripts. Compare real device behavior before changing any site permissions. Do not connect a custom domain.
+
+The temporary branch can deploy directly to the separate project once approved. It does not require merging into `main`. No Pages project or address exists from this work. An owner with Cloudflare and GitHub integration access must authorize the connection and first deployment.
+
+### Device checklists
+
+- **Android Chrome:** Use the same JPEG on the authenticated preview and the approved `pages.dev` address. In a single tab without refresh, save **100 × 100 JPG, 800 × 800 PNG, 1080 × 1350 JPG, 1920 × 1080 WebP** and a **713 × 419 JPG with a 100 KB limit**. Repeat one save and replace the source once. Check Chrome Downloads and Android Files after each tap. Record the site hostname, which attempt appeared or failed, the filename and dimensions of saved files, any automatic-download prompt, and whether Open & Save Image worked. Keep the initial browser settings unchanged for the comparison.
+- **iPhone Safari:** Select a camera photo or JPEG copy, save **800 × 800 JPG**, and reopen it from Files. Return to the same tab, save **1080 × 1350 JPG using Pad**, and try Open & Save Image and Share Image when offered. Record the iOS version, originating site, dimensions, save destination and whether the second save succeeded. An original HEIC file can require a JPEG copy. Repeat on both origins if available.
