@@ -42,3 +42,6 @@ export const affiliate =
   !affiliateDestination.password
     ? { label: affiliateLabel, href: affiliateDestination.href }
     : undefined;
+
+export const downloadDiagnostics =
+  !indexable && process.env.NEXT_PUBLIC_DOWNLOAD_DIAGNOSTICS === "true";

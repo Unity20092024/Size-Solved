@@ -1,5 +1,5 @@
 "use client";
-import { requestImageDownload } from "../lib/download-image";
+import { downloadDiagnostics } from "../lib/config";
 import {
   useEffect,
   useRef,
@@ -7,6 +7,7 @@ import {
   type ChangeEvent,
   type DragEvent,
   type FormEvent,
+  type MouseEvent,
 } from "react";
 import {
   ArrowDownToLine,
@@ -79,7 +80,20 @@ type Original = {
   size: Size;
   format: Format;
 };
-type Result = Output & { url: string; name: string };
+type Result = Output & {
+  url: string;
+  name: string;
+  id: string;
+  target: Size;
+  shareFile?: File;
+};
+
+function releaseResultUrl(url: string, keepUntil: number) {
+  const remaining = keepUntil - Date.now();
+  if (remaining > 0)
+    window.setTimeout(() => URL.revokeObjectURL(url), remaining);
+  else URL.revokeObjectURL(url);
+}
 
 function Preview({
   url,
@@ -152,7 +166,9 @@ export function Resizer({ initial }: { initial?: Size }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [downloadMessage, setDownloadMessage] = useState("");
-  const downloadCounts = useRef(new Map<string, number>());
+  const downloadCount = useRef(0);
+  const [downloadContext, setDownloadContext] = useState<string>();
+  const keepResultUntil = useRef(0);
   const picker = useRef<HTMLInputElement>(null);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const active = useRef<AbortController | null>(null);
@@ -171,46 +187,68 @@ export function Resizer({ initial }: { initial?: Size }) {
     const currentUrls = urls.current;
     return () => {
       active.current?.abort();
-      Object.values(currentUrls).forEach((url) => URL.revokeObjectURL(url));
+      if (currentUrls.image) URL.revokeObjectURL(currentUrls.image);
+      if (currentUrls.result)
+        releaseResultUrl(currentUrls.result, keepResultUntil.current);
     };
   }, []);
   useEffect(() => {
     if (result) resultHeading.current?.focus();
   }, [result]);
 
-  function downloadImage(result: Result) {
-    const count = (downloadCounts.current.get(result.name) ?? 0) + 1;
-    const extension = result.name.lastIndexOf(".");
+  function downloadImage(event: MouseEvent<HTMLAnchorElement>, result: Result) {
+    if (active.current || urls.current.result !== result.url) {
+      event.preventDefault();
+      return;
+    }
+    const attempt = ++downloadCount.current;
+    if (downloadDiagnostics) {
+      const context = window.top === window.self ? "top-level" : "embedded";
+      const activation = navigator.userActivation?.isActive ?? "unavailable";
+      setDownloadContext(
+        `Attempt ${attempt} · Context ${context} · Activation at tap ${activation}`,
+      );
+    }
     const name =
-      count === 1
+      attempt === 1
         ? result.name
-        : result.name.slice(0, extension) +
-          "-" +
-          count +
-          result.name.slice(extension);
+        : result.name.replace(/\.([^.]+)$/, "-" + attempt + ".$1");
+    event.currentTarget.download = name;
+    keepResultUntil.current = Date.now() + 60_000;
+    setDownloadMessage(
+      `Download requested for ${name}. Check your browser’s Downloads. If no file appears, open or share the image to save it.`,
+    );
+    track("image_download_requested");
+  }
+
+  async function shareImage(result: Result) {
+    if (
+      active.current ||
+      urls.current.result !== result.url ||
+      !result.shareFile
+    )
+      return;
     try {
+      await navigator.share({ files: [result.shareFile] });
+    } catch (error) {
       if (
-        result.blob.size !== result.actual.bytes ||
-        result.blob.type !== result.actual.format
+        !(error instanceof DOMException && error.name === "AbortError") &&
+        urls.current.result === result.url
       )
-        throw new Error("Invalid result");
-      requestImageDownload(result.blob, name);
-      downloadCounts.current.set(result.name, count);
-      setDownloadMessage(
-        `Download requested for ${name}. Check your browser’s Downloads. If no file appears, open the image to save it.`,
-      );
-      track("image_download_requested");
-    } catch {
-      setDownloadMessage(
-        "The download could not be started. Open the image to save it.",
-      );
+        setDownloadMessage(
+          "Sharing was unavailable. Open the image to save it.",
+        );
     }
   }
 
   function clearResult() {
     setDownloadMessage("");
-    if (urls.current.result) URL.revokeObjectURL(urls.current.result);
+    if (urls.current.result)
+      releaseResultUrl(urls.current.result, keepResultUntil.current);
     delete urls.current.result;
+    keepResultUntil.current = 0;
+    downloadCount.current = 0;
+    setDownloadContext(undefined);
     setResult(undefined);
   }
   function reset() {
@@ -267,6 +305,7 @@ export function Resizer({ initial }: { initial?: Size }) {
     const controller = new AbortController();
     active.current = controller;
     setPhase("opening");
+    clearResult();
     setError("");
     setNotice("");
     let url: string | undefined;
@@ -308,7 +347,6 @@ export function Resizer({ initial }: { initial?: Size }) {
       setLocked(false);
       setFormat(header.format);
       setNotice("Image ready. Choose your dimensions.");
-      clearResult();
       track("image_selected");
     } catch (e) {
       if (!controller.signal.aborted)
@@ -374,13 +412,19 @@ export function Resizer({ initial }: { initial?: Size }) {
         controller.signal,
       );
       controller.signal.throwIfAborted();
+      const id = crypto.getRandomValues(new Uint32Array(2)).join("-");
+      const name = fileName(
+        image.file.name,
+        output.actual,
+        output.actual.format,
+      ).replace(/\.([^.]+)$/, "-" + id + ".$1");
+      const file = new File([output.blob], name, { type: output.blob.type });
+      const shareFile = navigator.canShare?.({ files: [file] })
+        ? file
+        : undefined;
       const url = URL.createObjectURL(output.blob);
       urls.current.result = url;
-      setResult({
-        ...output,
-        url,
-        name: fileName(image.file.name, output.actual, output.actual.format),
-      });
+      setResult({ ...output, url, name, id, target: job.target, shareFile });
       track(
         output.withinTarget ? "image_resize_completed" : "image_resize_failed",
       );
@@ -862,21 +906,34 @@ export function Resizer({ initial }: { initial?: Size }) {
             />
           </div>
           <div className="result-actions">
-            <button
-              type="button"
+            <a
               className="button lavender"
-              onClick={() => downloadImage(result)}
+              href={result.url}
+              download={result.name}
+              onClick={(event) => downloadImage(event, result)}
             >
               <ArrowDownToLine size={19} /> Download Image
-            </button>
+            </a>
             <a
               className="text-button"
               href={result.url}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => {
+                keepResultUntil.current = Date.now() + 60_000;
+              }}
             >
               Open image to save
             </a>
+            {result.shareFile && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => void shareImage(result)}
+              >
+                Share image file
+              </button>
+            )}
             {result.actual.bytes < image.file.size && (
               <span>
                 {((1 - result.actual.bytes / image.file.size) * 100).toFixed(1)}
@@ -891,6 +948,21 @@ export function Resizer({ initial }: { initial?: Size }) {
           >
             {downloadMessage}
           </p>
+          {downloadDiagnostics && (
+            <details className="advanced">
+              <summary>Download diagnostics (private preview)</summary>
+              <p className="hint wrap-anywhere">
+                Original {dimensions(image.size)} px · Requested{" "}
+                {dimensions(result.target)} px · Decoded output{" "}
+                {dimensions(result.actual)} px · {result.actual.bytes} bytes ·{" "}
+                {result.actual.format}
+                <br />
+                Result ID {result.id} · Base filename {result.name}
+                <br />
+                {downloadContext ?? "No download attempts yet"}
+              </p>
+            </details>
+          )}
         </section>
       )}
       {result && <AdSlot slot="result" />}
