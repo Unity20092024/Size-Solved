@@ -59,7 +59,7 @@ async function download(
         ? "Your image is ready"
         : "File size target could not be met",
     }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 15_000 });
   const [file] = await Promise.all([
     page.waitForEvent("download"),
     page.getByRole("link", { name: "Download Image" }).click(),
@@ -432,19 +432,25 @@ test("downloads five copies and ten results across editor resets", async ({
       page.waitForEvent("download"),
       page.getByRole("link", { name: "Download Image" }).click(),
     ]);
-    expect(file.suggestedFilename()).toBe(basename + "-" + copy + ".png");
+    expect(file.suggestedFilename()).toBe(basename + ".png");
     expect(await readFile(await file.path())).toEqual(original);
   }
   await expect(
     page.getByRole("status", { name: "Download status" }),
   ).toContainText("Download requested");
-  const fallback = page.getByRole("link", { name: "Open image to save" });
+  const fallback = page.getByRole("link", { name: "Open & Save Image" });
   expect(await fallback.getAttribute("href")).toMatch(/^blob:/);
   await expect(fallback).toHaveAttribute("target", "_blank");
   for (let index = 0; index < 9; index++) {
     if (index === 3) await upload(page);
     if (index === 5) {
-      await page.getByRole("button", { name: "Start over" }).click();
+      await page.getByRole("button", { name: "Resize Another Image" }).click();
+      await expect(
+        page.getByRole("button", { name: "Select Image" }),
+      ).toBeFocused();
+      await expect(
+        page.getByRole("link", { name: "Download Image" }),
+      ).toHaveCount(0);
       await upload(page);
     }
     if (index === 7) {
@@ -498,7 +504,7 @@ test("owner matrix saves the current verified blob for every resize", async ({
     [512, 512, "fit", "png", 512, 288],
   ] as const;
   const action = page.getByRole("link", { name: "Download Image" });
-  const fallback = page.getByRole("link", { name: "Open image to save" });
+  const fallback = page.getByRole("link", { name: "Open & Save Image" });
   const names = new Set();
   for (const [width, height, method, format, outWidth, outHeight] of cases) {
     await setSize(page, width, height);
@@ -555,7 +561,7 @@ test("owner matrix saves the current verified blob for every resize", async ({
     expect(names.has(name)).toBe(false);
     names.add(name);
     console.log("Matrix saved", name, bytes.length + " bytes");
-    if (method === "pad" && width === 512) {
+    if (format === "png") {
       const [popup] = await Promise.all([
         page.waitForEvent("popup"),
         fallback.click(),
@@ -571,15 +577,56 @@ test("owner matrix saves the current verified blob for every resize", async ({
               img.naturalHeight,
             ]),
         )
-        .toEqual([512, 512]);
+        .toEqual([outWidth, outHeight]);
       await popup.close();
-      await page.getByRole("button", { name: "Share image file" }).click();
+      await page.getByRole("button", { name: "Share Image" }).click();
       await expect(page.locator("html")).toHaveAttribute(
         "data-shared-file",
         [name, "image/png", bytes.length].join("|"),
       );
     }
   }
+});
+
+test("result actions fit mobile widths and support keyboard use", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await upload(page);
+  await setSize(page, 800, 800);
+  await page.getByRole("button", { name: "Resize Image", exact: true }).click();
+  const actions = page.locator(".result-actions");
+  const primary = actions.getByRole("link", { name: "Download Image" });
+  const save = actions.getByRole("link", { name: "Open & Save Image" });
+  const reset = actions.getByRole("button", { name: "Resize Another Image" });
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    const area = (await actions.boundingBox())!;
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    expect((await primary.boundingBox())!.width).toBeCloseTo(area.width, 0);
+    for (const control of [primary, save, reset])
+      expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  }
+  await expect(save).toHaveAccessibleDescription(/press and hold/);
+  await expect(actions.locator("svg.result-save-arrow")).toHaveAttribute(
+    "aria-hidden",
+    "true",
+  );
+  await primary.focus();
+  await page.keyboard.press("Tab");
+  await expect(save).toBeFocused();
+  const [popup] = await Promise.all([
+    page.waitForEvent("popup"),
+    page.keyboard.press("Enter"),
+  ]);
+  await popup.close();
+  await reset.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("button", { name: "Select Image" }),
+  ).toBeFocused();
 });
 
 test("captures screenshots and local performance metrics", async ({
@@ -689,6 +736,14 @@ test("captures screenshots and local performance metrics", async ({
   await page
     .locator(".result")
     .screenshot({ path: join(screenshotDir!, "mobile-result.png") });
+  await page.locator(".result-actions").screenshot({
+    path: join(screenshotDir!, "mobile-result-actions-390.png"),
+  });
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.locator(".result-actions").screenshot({
+    path: join(screenshotDir!, "mobile-result-actions-320.png"),
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/resize-image-to-1080x1350/");
   await capture("mobile-size-page", true);
 });

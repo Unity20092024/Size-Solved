@@ -21,6 +21,7 @@ import {
   Maximize2,
   Minimize2,
   RotateCcw,
+  Share2,
   ShieldCheck,
   UnlockKeyhole,
   Upload,
@@ -209,14 +210,9 @@ export function Resizer({ initial }: { initial?: Size }) {
         `Attempt ${attempt} · Context ${context} · Activation at tap ${activation}`,
       );
     }
-    const name =
-      attempt === 1
-        ? result.name
-        : result.name.replace(/\.([^.]+)$/, "-" + attempt + ".$1");
-    event.currentTarget.download = name;
     keepResultUntil.current = Date.now() + 60_000;
     setDownloadMessage(
-      `Download requested for ${name}. Check your browser’s Downloads. If no file appears, open or share the image to save it.`,
+      `Download requested for ${result.name}. Check your browser’s Downloads.`,
     );
     track("image_download_requested");
   }
@@ -907,35 +903,89 @@ export function Resizer({ initial }: { initial?: Size }) {
           </div>
           <div className="result-actions">
             <a
-              className="button lavender"
+              key={result.id}
+              className="button lavender result-download"
               href={result.url}
               download={result.name}
               onClick={(event) => downloadImage(event, result)}
             >
               <ArrowDownToLine size={19} /> Download Image
             </a>
-            <a
-              className="text-button"
-              href={result.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => {
-                keepResultUntil.current = Date.now() + 60_000;
-              }}
-            >
-              Open image to save
-            </a>
+            <div className="result-save">
+              <p className="result-save-question">
+                Having trouble downloading?
+              </p>
+              <div className="result-save-link">
+                <svg
+                  viewBox="0 0 58 42"
+                  aria-hidden="true"
+                  focusable="false"
+                  className="result-save-arrow"
+                >
+                  <path
+                    d="M8 5C2 19 7 31 22 33c9 2 20-2 29-10M39 21l13 1-5 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.7"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d="m16 4 1 8m-5-4 9-1"
+                    fill="none"
+                    stroke="currentColor"
+                    opacity=".55"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <a
+                  className="button result-save-button"
+                  href={result.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-describedby="result-save-instructions"
+                  onClick={(event) => {
+                    if (active.current || urls.current.result !== result.url) {
+                      event.preventDefault();
+                      return;
+                    }
+                    keepResultUntil.current = Date.now() + 60_000;
+                  }}
+                >
+                  <FileImage size={19} /> Open &amp; Save Image
+                </a>
+              </div>
+              <p
+                id="result-save-instructions"
+                className="result-save-instructions"
+              >
+                Open your finished image, then press and hold it to save on your
+                phone.
+                <span className="result-save-desktop">
+                  {" "}
+                  On desktop, right-click the image and choose Save image as.
+                </span>
+              </p>
+            </div>
             {result.shareFile && (
               <button
                 type="button"
-                className="text-button"
+                className="button result-share"
                 onClick={() => void shareImage(result)}
               >
-                Share image file
+                <Share2 size={18} /> Share Image
               </button>
             )}
+            <button
+              type="button"
+              className="button result-reset"
+              onClick={reset}
+            >
+              <RotateCcw size={18} /> Resize Another Image
+            </button>
             {result.actual.bytes < image.file.size && (
-              <span>
+              <span className="result-reduction">
                 {((1 - result.actual.bytes / image.file.size) * 100).toFixed(1)}
                 % smaller
               </span>

@@ -867,13 +867,77 @@ input[type="color"] {
   margin-top: 10px;
 }
 .result-actions {
-  display: flex;
-  gap: 11px;
-  align-items: center;
-  flex-wrap: wrap;
-  margin-top: 12px;
+  display: grid;
+  gap: 12px;
+  margin: 14px auto 0;
+  max-width: 34rem;
+  text-align: center;
 }
-.result-actions span {
+.result-actions .button {
+  min-height: 48px;
+}
+.result-actions .button svg {
+  flex: none;
+}
+.result-download {
+  width: 100%;
+}
+.result-save {
+  display: grid;
+  gap: 10px;
+  padding: 3px 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+.result-save p {
+  margin: 0;
+  color: var(--muted);
+}
+.result-save-question {
+  font-weight: 650;
+}
+.result-save-link {
+  display: grid;
+  grid-template-columns: clamp(28px, 11%, 54px) minmax(0, 1fr);
+  align-items: center;
+  gap: 5px;
+}
+.result-save-arrow {
+  width: 100%;
+  color: var(--action);
+  transform: rotate(-10deg);
+}
+.result-save-button {
+  border: 2px solid var(--action);
+  background: var(--mist);
+  color: var(--action);
+  padding-inline: 8px;
+}
+.result-save-button:hover,
+.result-reset:hover {
+  background: var(--lilac);
+}
+.result-save-instructions {
+  font-size: 0.9rem;
+}
+.result-save-desktop {
+  display: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .result-save-desktop {
+    display: inline;
+  }
+}
+.result-share {
+  color: var(--action);
+}
+.result-share:hover {
+  background: var(--mist);
+}
+.result-reset {
+  background: var(--mist);
+  color: var(--action);
+}
+.result-reduction {
   color: var(--success);
   font-size: 0.86rem;
   font-weight: 700;
