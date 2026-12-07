@@ -212,7 +212,7 @@ export function Resizer({ initial }: { initial?: Size }) {
     }
     keepResultUntil.current = Date.now() + 60_000;
     setDownloadMessage(
-      `Download requested for ${result.name}. Check your browser’s Downloads.`,
+      `Download requested for ${result.name}. Check your browser’s Downloads or Files.`,
     );
     track("image_download_requested");
   }
@@ -414,10 +414,20 @@ export function Resizer({ initial }: { initial?: Size }) {
         output.actual,
         output.actual.format,
       ).replace(/\.([^.]+)$/, "-" + id + ".$1");
-      const file = new File([output.blob], name, { type: output.blob.type });
-      const shareFile = navigator.canShare?.({ files: [file] })
-        ? file
-        : undefined;
+      let shareFile: File | undefined;
+      if (
+        typeof navigator.share === "function" &&
+        typeof navigator.canShare === "function"
+      ) {
+        try {
+          const file = new File([output.blob], name, {
+            type: output.blob.type,
+          });
+          if (navigator.canShare({ files: [file] })) shareFile = file;
+        } catch {
+          // Some browsers expose sharing APIs without access to file sharing in this context.
+        }
+      }
       const url = URL.createObjectURL(output.blob);
       urls.current.result = url;
       setResult({ ...output, url, name, id, target: job.target, shareFile });
@@ -960,8 +970,10 @@ export function Resizer({ initial }: { initial?: Size }) {
                 id="result-save-instructions"
                 className="result-save-instructions"
               >
-                Open your finished image, then press and hold it to save on your
-                phone.
+                On a phone or tablet, open the image and press and hold it.
+                Choose Save to Photos if available. Check Files → Downloads or
+                your configured download location for downloaded files. If the
+                image does not open, press and hold the resized preview above.
                 <span className="result-save-desktop">
                   {" "}
                   On desktop, right-click the image and choose Save image as.

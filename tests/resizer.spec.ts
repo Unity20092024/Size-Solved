@@ -137,7 +137,16 @@ test("honors JPEG EXIF orientation and proportional Fit", async ({ page }) => {
   await setSize(page, 512, 512);
   await page.getByRole("radio", { name: /Fit Stay/ }).check();
   await expect(page.getByText(/Expected output/)).toContainText("256 × 512");
-  await download(page, { width: 256, height: 512, format: "jpeg" });
+  const path = await download(page, {
+    width: 256,
+    height: 512,
+    format: "jpeg",
+  });
+  const { data, info } = await sharp(path)
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const red = (y: number) => data[(y * info.width + 128) * info.channels];
+  expect(red(450)).toBeGreaterThan(red(80) + 90);
 });
 test("preselects a banner, crops with a focal position and recovers from invalid dimensions", async ({
   page,
@@ -495,6 +504,7 @@ test("owner matrix saves the current verified blob for every resize", async ({
       .startsWith("data:image/webp"),
   );
   const cases = [
+    [100, 100, "pad", "jpeg", 100, 100],
     [512, 512, "pad", "png", 512, 512],
     [800, 800, "crop", "jpeg", 800, 800],
     [1080, 1350, "pad", "webp", 1080, 1350],
@@ -599,8 +609,14 @@ test("result actions fit mobile widths and support keyboard use", async ({
   const primary = actions.getByRole("link", { name: "Download Image" });
   const save = actions.getByRole("link", { name: "Open & Save Image" });
   const reset = actions.getByRole("button", { name: "Resize Another Image" });
-  for (const width of [320, 390]) {
-    await page.setViewportSize({ width, height: 844 });
+  for (const [width, height] of [
+    [320, 740],
+    [390, 844],
+    [430, 932],
+    [768, 1024],
+    [1024, 768],
+  ]) {
+    await page.setViewportSize({ width, height });
     const area = (await actions.boundingBox())!;
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
@@ -627,6 +643,125 @@ test("result actions fit mobile widths and support keyboard use", async ({
   await expect(
     page.getByRole("button", { name: "Select Image" }),
   ).toBeFocused();
+});
+
+test("explains HEIC and accepts JPEG bytes returned by a photo picker", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const heifHeader = Buffer.from([
+    0, 0, 0, 20, 102, 116, 121, 112, 109, 105, 102, 49, 0, 0, 0, 0, 104, 101,
+    105, 99,
+  ]);
+  await imageInput(page).setInputFiles(
+    input("photo.jpg", "image/jpeg", heifHeader),
+  );
+  await expect(page.locator("#resizer").getByRole("alert")).toContainText(
+    "Most Compatible",
+  );
+  await expect(page.getByRole("link", { name: "Download Image" })).toHaveCount(
+    0,
+  );
+  const jpeg = await fixture({ format: "jpeg" });
+  await imageInput(page).setInputFiles(input("fixture.heic", "", jpeg.buffer));
+  await expect(page.getByText(/240 × 120 px · JPG/)).toBeVisible();
+  await setSize(page, 100, 100);
+  await download(page, { width: 100, height: 100, format: "jpeg" });
+});
+
+test("file share is optional and cancellation leaves current output usable", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "canShare", { value: () => true });
+    Object.defineProperty(navigator, "share", {
+      value: undefined,
+      configurable: true,
+    });
+  });
+  await page.goto("/");
+  await upload(page);
+  await setSize(page, 100, 100);
+  await download(page, { width: 100, height: 100, format: "png" });
+  const share = page.getByRole("button", { name: "Share Image" });
+  await expect(share).toHaveCount(0);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "share", {
+      value: async ({ files }: ShareData) => {
+        const file = files?.[0];
+        if (file) document.documentElement.dataset.shareName = file.name;
+        throw new DOMException("Cancelled", "AbortError");
+      },
+    });
+  });
+  await setSize(page, 200, 200);
+  await page.getByRole("button", { name: "Resize Image", exact: true }).click();
+  const link = page.getByRole("link", { name: "Download Image" });
+  const name = await link.getAttribute("download");
+  await share.click();
+  await share.click();
+  await expect(page.locator("html")).toHaveAttribute("data-share-name", name!);
+  await expect(
+    page.getByRole("status", { name: "Download status" }),
+  ).toBeEmpty();
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    link.click(),
+  ]);
+  expect(await sharp(await file.path()).metadata()).toMatchObject({
+    width: 200,
+    height: 200,
+    format: "png",
+  });
+});
+
+test("decoded pixels show that Pad and Crop preserve proportions while Stretch changes them", async ({
+  page,
+}) => {
+  const marker = await sharp({
+    create: { width: 80, height: 80, channels: 3, background: "#f02525" },
+  })
+    .png()
+    .toBuffer();
+  const source = await sharp({
+    create: { width: 320, height: 160, channels: 3, background: "#222222" },
+  })
+    .composite([{ input: marker, left: 120, top: 40 }])
+    .png()
+    .toBuffer();
+  await page.goto("/");
+  await imageInput(page).setInputFiles(
+    input("fixture.png", "image/png", source),
+  );
+  await expect(widthField(page)).toHaveValue("320");
+  await setSize(page, 160, 160);
+  for (const [method, expectedWidth, expectedHeight] of [
+    ["pad", 40, 40],
+    ["crop", 80, 80],
+    ["stretch", 40, 80],
+  ] as const) {
+    await page.locator(`input[name="method"][value="${method}"]`).check();
+    const path = await download(page, {
+      width: 160,
+      height: 160,
+      format: "png",
+    });
+    const { data, info } = await sharp(path)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const isRed = (x: number, y: number) => {
+      const i = (y * info.width + x) * info.channels;
+      return data[i] > 170 && data[i + 1] < 100;
+    };
+    const indices = Array.from({ length: 160 }, (_, i) => i);
+    expect(
+      Math.abs(indices.filter((x) => isRed(x, 80)).length - expectedWidth),
+    ).toBeLessThanOrEqual(2);
+    expect(
+      Math.abs(indices.filter((y) => isRed(80, y)).length - expectedHeight),
+    ).toBeLessThanOrEqual(2);
+  }
 });
 
 test("captures screenshots and local performance metrics", async ({
