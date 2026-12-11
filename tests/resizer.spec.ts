@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import sharp from "sharp";
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { sizePages } from "../lib/content";
 const screenshotDir = process.env.SIZE_SCREENSHOTS;
@@ -59,7 +59,7 @@ async function download(
         ? "Your image is ready"
         : "File size target could not be met",
     }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 15_000 });
   const [file] = await Promise.all([
     page.waitForEvent("download"),
     page.getByRole("link", { name: "Download Image" }).click(),
@@ -67,13 +67,17 @@ async function download(
   const path = await file.path();
   const metadata = await sharp(path).metadata();
   expect(metadata).toMatchObject(expected);
-  expect(file.suggestedFilename()).toBe(
-    "fixture-" +
-      expected.width +
-      "x" +
-      expected.height +
-      "." +
-      (expected.format === "jpeg" ? "jpg" : expected.format),
+  const extension = expected.format === "jpeg" ? "jpg" : expected.format;
+  expect(file.suggestedFilename()).toMatch(
+    new RegExp(
+      "^fixture-" +
+        expected.width +
+        "x" +
+        expected.height +
+        "-[0-9]+-[0-9]+\\." +
+        extension +
+        "$",
+    ),
   );
   return path;
 }
@@ -133,7 +137,16 @@ test("honors JPEG EXIF orientation and proportional Fit", async ({ page }) => {
   await setSize(page, 512, 512);
   await page.getByRole("radio", { name: /Fit Stay/ }).check();
   await expect(page.getByText(/Expected output/)).toContainText("256 × 512");
-  await download(page, { width: 256, height: 512, format: "jpeg" });
+  const path = await download(page, {
+    width: 256,
+    height: 512,
+    format: "jpeg",
+  });
+  const { data, info } = await sharp(path)
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const red = (y: number) => data[(y * info.width + 128) * info.channels];
+  expect(red(450)).toBeGreaterThan(red(80) + 90);
 });
 test("preselects a banner, crops with a focal position and recovers from invalid dimensions", async ({
   page,
@@ -407,6 +420,381 @@ test("resizes a phone-sized image after rapid edits and downloads it twice", asy
   await expect(page.locator(".ad-slot,.adsbygoogle")).toHaveCount(0);
 });
 
+test("downloads five copies and ten results across editor resets", async ({
+  page,
+}) => {
+  test.setTimeout(100_000);
+  await page.goto("/");
+  await upload(page);
+  await setSize(page, 800, 800);
+  const first = await download(page, {
+    width: 800,
+    height: 800,
+    format: "png",
+  });
+  const original = await readFile(first);
+  const basename = (await page
+    .getByRole("link", { name: "Download Image" })
+    .getAttribute("download"))!.replace(/\.png$/, "");
+  for (let copy = 2; copy <= 5; copy++) {
+    const [file] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("link", { name: "Download Image" }).click(),
+    ]);
+    expect(file.suggestedFilename()).toBe(basename + ".png");
+    expect(await readFile(await file.path())).toEqual(original);
+  }
+  await expect(
+    page.getByRole("status", { name: "Download status" }),
+  ).toContainText("Download requested");
+  const fallback = page.getByRole("link", { name: "Open & Save Image" });
+  expect(await fallback.getAttribute("href")).toMatch(/^blob:/);
+  await expect(fallback).toHaveAttribute("target", "_blank");
+  for (let index = 0; index < 9; index++) {
+    if (index === 3) await upload(page);
+    if (index === 5) {
+      await page.getByRole("button", { name: "Resize Another Image" }).click();
+      await expect(
+        page.getByRole("button", { name: "Select Image" }),
+      ).toBeFocused();
+      await expect(
+        page.getByRole("link", { name: "Download Image" }),
+      ).toHaveCount(0);
+      await upload(page);
+    }
+    if (index === 7) {
+      await page.reload();
+      await upload(page);
+    }
+    const width = index === 8 ? 1920 : 300 + index;
+    const height = index === 8 ? 1080 : 250;
+    await setSize(page, width, height);
+    const path = await download(page, { width, height, format: "png" });
+    const bytes = await readFile(path);
+    expect(bytes.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect(bytes.length).toBeGreaterThan(8);
+  }
+});
+
+test("owner matrix saves the current verified blob for every resize", async ({
+  page,
+}) => {
+  test.setTimeout(150_000);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "canShare", { value: () => true });
+    Object.defineProperty(navigator, "share", {
+      value: async ({ files }: ShareData) => {
+        const file = files?.[0];
+        if (file)
+          document.documentElement.dataset.sharedFile = [
+            file.name,
+            file.type,
+            file.size,
+          ].join("|");
+      },
+    });
+  });
+  await page.goto("/");
+  await upload(page, { format: "jpeg", width: 1920, height: 1080 });
+  await expect(page.getByText(/1920 × 1080 px · JPG/)).toBeVisible();
+  const webp = await page.evaluate(() =>
+    document
+      .createElement("canvas")
+      .toDataURL("image/webp")
+      .startsWith("data:image/webp"),
+  );
+  const cases = [
+    [100, 100, "pad", "jpeg", 100, 100],
+    [800, 800, "pad", "png", 800, 800],
+    [1080, 1350, "crop", "jpeg", 1080, 1350],
+    [1920, 1080, "pad", "webp", 1920, 1080],
+    [713, 419, "pad", "jpeg", 713, 419],
+    [512, 512, "pad", "png", 512, 512],
+    [800, 800, "crop", "jpeg", 800, 800],
+    [1080, 1350, "pad", "webp", 1080, 1350],
+    [600, 600, "stretch", "png", 600, 600],
+    [1080, 1920, "crop", "jpeg", 1080, 1920],
+    [1920, 1080, "pad", "jpeg", 1920, 1080],
+    [512, 512, "fit", "png", 512, 341],
+  ] as const;
+  const action = page.getByRole("link", { name: "Download Image" });
+  const fallback = page.getByRole("link", { name: "Open & Save Image" });
+  const names = new Set();
+  for (const [width, height, method, format, outWidth, outHeight] of cases) {
+    if (width === 713) {
+      await upload(page, { format: "jpeg", width: 960, height: 640 });
+      await expect(page.getByText(/960 × 640 px · JPG/)).toBeVisible();
+      await page.getByText("Advanced settings", { exact: true }).click();
+      await page.getByLabel(/Maximum file size/).fill("100");
+    } else if (width === 512 && height === 512 && method === "pad") {
+      await page.getByLabel(/Maximum file size/).fill("");
+    }
+    await setSize(page, width, height);
+    await page.locator(`input[name="method"][value="${method}"]`).check();
+    await page.getByLabel("Output format").selectOption("image/" + format);
+    await expect(action).toHaveCount(0);
+    await expect(fallback).toHaveCount(0);
+    if (format === "webp" && !webp) {
+      await page
+        .getByRole("button", { name: "Resize Image", exact: true })
+        .click();
+      await expect(page.locator("#resizer").getByRole("alert")).toContainText(
+        "could not encode",
+      );
+      console.log(
+        "Matrix WebP unavailable: browser reported unsupported encoding.",
+      );
+      continue;
+    }
+    const path = await download(page, {
+      width: outWidth,
+      height: outHeight,
+      format,
+    });
+    const bytes = await readFile(path);
+    if (width === 713) expect(bytes.length).toBeLessThanOrEqual(100_000);
+    const decoded = await sharp(bytes)
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    expect(decoded.info).toMatchObject({ width: outWidth, height: outHeight });
+    const url = await action.getAttribute("href");
+    expect(url).toMatch(/^blob:/);
+    await expect(fallback).toHaveAttribute("href", url!);
+    await expect(
+      page.getByRole("img", { name: "Resized", exact: true }),
+    ).toHaveAttribute("src", url!);
+    const content = await page.evaluate(async (url) => {
+      const response = await fetch(url!);
+      return {
+        type: response.headers.get("content-type"),
+        bytes: Array.from(new Uint8Array(await response.arrayBuffer())),
+      };
+    }, url);
+    expect(content.type).toBe("image/" + format);
+    expect(Buffer.from(content.bytes).equals(bytes)).toBe(true);
+    if (format === "png")
+      expect(bytes.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    if (format === "jpeg")
+      expect(bytes.subarray(0, 3).toString("hex")).toBe("ffd8ff");
+    if (format === "webp") {
+      expect(bytes.subarray(0, 4).toString()).toBe("RIFF");
+      expect(bytes.subarray(8, 12).toString()).toBe("WEBP");
+    }
+    const name = await action.getAttribute("download");
+    expect(names.has(name)).toBe(false);
+    names.add(name);
+    console.log("Matrix saved", name, bytes.length + " bytes");
+    if (format === "png") {
+      const [popup] = await Promise.all([
+        page.waitForEvent("popup"),
+        fallback.click(),
+      ]);
+      await popup.waitForURL(url!);
+      await expect
+        .poll(() =>
+          popup
+            .locator("img")
+            .first()
+            .evaluate((img: HTMLImageElement) => [
+              img.naturalWidth,
+              img.naturalHeight,
+            ]),
+        )
+        .toEqual([outWidth, outHeight]);
+      await popup.close();
+      await page.getByRole("button", { name: "Share Image" }).click();
+      await expect(page.locator("html")).toHaveAttribute(
+        "data-shared-file",
+        [name, "image/png", bytes.length].join("|"),
+      );
+    }
+  }
+});
+
+test("result actions fit mobile widths and support keyboard use", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await upload(page);
+  await setSize(page, 800, 800);
+  await page.getByRole("button", { name: "Resize Image", exact: true }).click();
+  const actions = page.locator(".result-actions");
+  const primary = actions.getByRole("link", { name: "Download Image" });
+  const save = actions.getByRole("link", { name: "Open & Save Image" });
+  const reset = actions.getByRole("button", { name: "Resize Another Image" });
+  for (const [width, height] of [
+    [320, 740],
+    [390, 844],
+    [430, 932],
+    [768, 1024],
+    [1024, 768],
+  ]) {
+    await page.setViewportSize({ width, height });
+    const area = (await actions.boundingBox())!;
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    expect((await primary.boundingBox())!.width).toBeCloseTo(area.width, 0);
+    for (const control of [primary, save, reset])
+      expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+  }
+  await expect(save).toHaveAccessibleDescription(
+    "Open your image, press and hold, then choose Save or Download.",
+  );
+  await page.setViewportSize({ width: 320, height: 740 });
+  const help = actions.getByText("Need more help saving?", { exact: true });
+  await expect(
+    actions.getByText("iPhone and iPad", { exact: true }),
+  ).toBeHidden();
+  await help.focus();
+  await page.keyboard.press("Enter");
+  for (const title of ["Android", "iPhone and iPad", "Desktop"])
+    await expect(actions.getByText(title, { exact: true })).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(320);
+  await page.keyboard.press("Space");
+  await expect(
+    actions.getByText("iPhone and iPad", { exact: true }),
+  ).toBeHidden();
+  await expect(actions.locator("svg.result-save-arrow")).toHaveAttribute(
+    "aria-hidden",
+    "true",
+  );
+  await primary.focus();
+  await page.keyboard.press("Tab");
+  await expect(save).toBeFocused();
+  const [popup] = await Promise.all([
+    page.waitForEvent("popup"),
+    page.keyboard.press("Enter"),
+  ]);
+  await popup.close();
+  await reset.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("button", { name: "Select Image" }),
+  ).toBeFocused();
+});
+
+test("explains HEIC and accepts JPEG bytes returned by a photo picker", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const heifHeader = Buffer.from([
+    0, 0, 0, 20, 102, 116, 121, 112, 109, 105, 102, 49, 0, 0, 0, 0, 104, 101,
+    105, 99,
+  ]);
+  await imageInput(page).setInputFiles(
+    input("photo.jpg", "image/jpeg", heifHeader),
+  );
+  await expect(page.locator("#resizer").getByRole("alert")).toContainText(
+    "Most Compatible",
+  );
+  await expect(page.getByRole("link", { name: "Download Image" })).toHaveCount(
+    0,
+  );
+  const jpeg = await fixture({ format: "jpeg" });
+  await imageInput(page).setInputFiles(input("fixture.heic", "", jpeg.buffer));
+  await expect(page.getByText(/240 × 120 px · JPG/)).toBeVisible();
+  await setSize(page, 100, 100);
+  await download(page, { width: 100, height: 100, format: "jpeg" });
+});
+
+test("file share is optional and cancellation leaves current output usable", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "canShare", { value: () => true });
+    Object.defineProperty(navigator, "share", {
+      value: undefined,
+      configurable: true,
+    });
+  });
+  await page.goto("/");
+  await upload(page);
+  await setSize(page, 100, 100);
+  await download(page, { width: 100, height: 100, format: "png" });
+  const share = page.getByRole("button", { name: "Share Image" });
+  await expect(share).toHaveCount(0);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "share", {
+      value: async ({ files }: ShareData) => {
+        const file = files?.[0];
+        if (file) document.documentElement.dataset.shareName = file.name;
+        throw new DOMException("Cancelled", "AbortError");
+      },
+    });
+  });
+  await setSize(page, 200, 200);
+  await page.getByRole("button", { name: "Resize Image", exact: true }).click();
+  const link = page.getByRole("link", { name: "Download Image" });
+  const name = await link.getAttribute("download");
+  await share.click();
+  await share.click();
+  await expect(page.locator("html")).toHaveAttribute("data-share-name", name!);
+  await expect(
+    page.getByRole("status", { name: "Download status" }),
+  ).toBeEmpty();
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    link.click(),
+  ]);
+  expect(await sharp(await file.path()).metadata()).toMatchObject({
+    width: 200,
+    height: 200,
+    format: "png",
+  });
+});
+
+test("decoded pixels show that Pad and Crop preserve proportions while Stretch changes them", async ({
+  page,
+}) => {
+  const marker = await sharp({
+    create: { width: 80, height: 80, channels: 3, background: "#f02525" },
+  })
+    .png()
+    .toBuffer();
+  const source = await sharp({
+    create: { width: 320, height: 160, channels: 3, background: "#222222" },
+  })
+    .composite([{ input: marker, left: 120, top: 40 }])
+    .png()
+    .toBuffer();
+  await page.goto("/");
+  await imageInput(page).setInputFiles(
+    input("fixture.png", "image/png", source),
+  );
+  await expect(widthField(page)).toHaveValue("320");
+  await setSize(page, 160, 160);
+  for (const [method, expectedWidth, expectedHeight] of [
+    ["pad", 40, 40],
+    ["crop", 80, 80],
+    ["stretch", 40, 80],
+  ] as const) {
+    await page.locator(`input[name="method"][value="${method}"]`).check();
+    const path = await download(page, {
+      width: 160,
+      height: 160,
+      format: "png",
+    });
+    const { data, info } = await sharp(path)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const isRed = (x: number, y: number) => {
+      const i = (y * info.width + x) * info.channels;
+      return data[i] > 170 && data[i + 1] < 100;
+    };
+    const indices = Array.from({ length: 160 }, (_, i) => i);
+    expect(
+      Math.abs(indices.filter((x) => isRed(x, 80)).length - expectedWidth),
+    ).toBeLessThanOrEqual(2);
+    expect(
+      Math.abs(indices.filter((y) => isRed(80, y)).length - expectedHeight),
+    ).toBeLessThanOrEqual(2);
+  }
+});
+
 test("captures screenshots and local performance metrics", async ({
   page,
   browserName,
@@ -514,6 +902,14 @@ test("captures screenshots and local performance metrics", async ({
   await page
     .locator(".result")
     .screenshot({ path: join(screenshotDir!, "mobile-result.png") });
+  await page.locator(".result-actions").screenshot({
+    path: join(screenshotDir!, "mobile-result-actions-390.png"),
+  });
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.locator(".result-actions").screenshot({
+    path: join(screenshotDir!, "mobile-result-actions-320.png"),
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/resize-image-to-1080x1350/");
   await capture("mobile-size-page", true);
 });

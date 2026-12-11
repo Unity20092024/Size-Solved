@@ -2,6 +2,35 @@ import { limits, validSize, type Format, type Size } from "./geometry";
 export type Header = Size & { format: Format };
 const invalid = () =>
   new Error("This image is damaged or incomplete. Try another copy.");
+const heifBrands = new Set([
+  "heic",
+  "heix",
+  "hevc",
+  "hevx",
+  "heim",
+  "heis",
+  "hevm",
+  "hevs",
+  "mif1",
+  "msf1",
+]);
+function isHeif(
+  view: DataView,
+  ascii: (offset: number, length: number) => string,
+) {
+  if (view.byteLength < 16 || ascii(4, 4) !== "ftyp") return false;
+  const size = view.getUint32(0);
+  if (size < 16 || size > view.byteLength || size % 4 !== 0) return false;
+  const brands = [ascii(8, 4)];
+  for (let offset = 16; offset + 4 <= Math.min(size, 4096); offset += 4) {
+    brands.push(ascii(offset, 4));
+  }
+  return (
+    !brands.some((brand) => brand === "avif" || brand === "avis") &&
+    brands.some((brand) => heifBrands.has(brand))
+  );
+}
+
 export function inspect(buffer: ArrayBuffer): Header {
   const view = new DataView(buffer);
   const ascii = (offset: number, length: number) =>
@@ -98,7 +127,13 @@ export function inspect(buffer: ArrayBuffer): Header {
     if (error instanceof RangeError) throw invalid();
     throw error;
   }
-  if (!header) throw new Error("Choose a valid JPG, PNG or WebP image.");
+  if (!header) {
+    if (isHeif(view, ascii))
+      throw new Error(
+        "This image is HEIC or HEIF. In Photos, share it with Options → Most Compatible where available, or export a JPEG copy, then choose that copy here.",
+      );
+    throw new Error("Choose a valid JPG, PNG or WebP image.");
+  }
   if (!validSize(header))
     throw new Error(
       "Choose an image within 8,192 pixels per side and 24 megapixels.",
