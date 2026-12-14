@@ -77,6 +77,7 @@ export default async function Page({
             <article className="prose preset-copy">
               <h2>Working with {dimensions(preset)} pixels</h2>
               <p>{preset.note}</p>
+              <p>For a clean 50% reduction, start with {preset.width * 2} × {preset.height * 2} pixels. Bookmark this preset to reopen the same target dimensions without saving a photo.</p>
               <p>
                 This size has a {preset.ratio} aspect ratio. Choose Crop to fill
                 the frame or Pad to keep the whole image. Fit keeps the original

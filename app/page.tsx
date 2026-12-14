@@ -51,6 +51,11 @@ export default function Home() {
       <div className="container">
         <PopularSizes />
         <HowItWorks />
+        <article className="prose preset-copy">
+          <h2>How much of a photo will fit a square?</h2>
+          <p>Try a 1600 × 1200 photo in the <a href="/resize-image-to-400x400/">400 × 400 resizer</a>. Fit gives you 400 × 300 pixels. Pad adds 50 pixels above and below that picture to make a square. Crop fills the square by trimming the sides. Choose Pad if someone is standing near an edge.</p>
+          <p>Bookmark a preset or send its link to a teammate. The dimensions travel with the link. Your image stays in this browser.</p>
+        </article>
       </div>
       <Why />
       <div className="container">
