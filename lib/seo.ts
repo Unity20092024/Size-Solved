@@ -3,7 +3,7 @@ import { indexable, siteUrl } from "./config";
 export const homeTitle =
   "Free Image Resizer — Resize to Exact Pixels | SizeSolved";
 export const homeDescription =
-  "Resize images to exact pixel dimensions online for free. Choose your width, height and image format, then download instantly. No registration required.";
+  "Resize images to exact pixels in your browser. Fit, crop or pad a photo, then download JPG, PNG or WebP for free without an account or upload.";
 export function pageMetadata(
   title: string,
   description: string,
